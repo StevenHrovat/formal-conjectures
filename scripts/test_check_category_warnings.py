@@ -17,13 +17,17 @@ import unittest.mock
 import check_category_warnings as cw
 
 
-def problem(theorem, category, has_proof, module="FormalConjectures.Example"):
-    return {
+def problem(theorem, category, has_proof, module="FormalConjectures.Example",
+            axioms=None):
+    entry = {
         "theorem": theorem,
         "module": module,
         "category": category,
         "hasSorryFreeProof": has_proof,
     }
+    if axioms is not None:
+        entry["axioms"] = axioms
+    return entry
 
 
 class ClassifyTest(unittest.TestCase):
@@ -33,8 +37,33 @@ class ClassifyTest(unittest.TestCase):
             problem("A", "research open", True),
             problem("B", "test", False),
             problem("C", "API", False),
+            problem("D", "test", True, axioms=["native"]),
         ], "test")
         self.assertEqual({d[0] for d in found}, set(cw.CODES))
+
+    def test_further_axioms_only_on_a_proof(self):
+        # Without a sorry-free proof the other codes apply; the further-axioms
+        # code is about proofs that are otherwise done.
+        found = cw.classify([
+            problem("A", "research solved", False, axioms=["native"]),
+            problem("B", "research solved", True, axioms=[]),
+            problem("C", "research solved", True),
+        ], "test")
+        self.assertEqual(found, set())
+        found = cw.classify([
+            problem("D", "research solved", True, axioms=["Lean.trustCompiler"]),
+        ], "test")
+        self.assertEqual({d[0] for d in found}, {"proof_with_further_axioms"})
+
+    def test_blocking_code_wins_over_further_axioms(self):
+        found = cw.classify([
+            problem("A", "research open", True, axioms=["native"]),
+        ], "test")
+        self.assertEqual({d[0] for d in found}, {"research_open_with_proof"})
+
+    def test_axioms_must_be_a_list_of_strings(self):
+        with self.assertRaisesRegex(cw.DataError, "axioms"):
+            cw.classify([problem("A", "test", True, axioms="sorryAx")], "test")
 
     def test_healthy_combinations_are_silent(self):
         found = cw.classify([
@@ -133,6 +162,14 @@ class MainTest(unittest.TestCase):
         code, out, summary = self.run_main([path])
         self.assertEqual(code, 0)
         self.assertIn("| `test_without_proof` | 1 |", summary)
+        self.assertNotIn("::error", out)
+
+    def test_further_axioms_are_advisory(self):
+        path = self.extraction(
+            [problem("A", "test", True, axioms=["native"])])
+        code, out, summary = self.run_main([path])
+        self.assertEqual(code, 0)
+        self.assertIn("| `proof_with_further_axioms` | 1 |", summary)
         self.assertNotIn("::error", out)
 
     def test_clean_input_succeeds_quietly(self):

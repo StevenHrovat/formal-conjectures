@@ -2,7 +2,10 @@
 """Report the category diagnostics that `extract_names` metadata implies.
 
 `scripts/extract_names.lean` notices three things: a `research open` problem
-with a sorry-free proof, and `test` or `API` statements without one. It writes
+with a sorry-free proof, and `test` or `API` statements without one. A fourth
+is read from the `axioms` it records: a sorry-free proof that rests on an axiom
+beyond `propext`, `Classical.choice` and `Quot.sound` (`native` for the
+auxiliary axioms of `native_decide`), which PROOFS.md asks to report. It writes
 them to stderr as prose, but every field it decides them from is already in
 `site/data/conjectures.json`, so this script classifies the JSON directly
 rather than parsing warning text.
@@ -11,6 +14,8 @@ The three are not equally serious:
 
 * A `research open` problem with a sorry-free proof is a contradiction in the
   repository and fails the build.
+* A proof resting on a further axiom is reported, not blocked: PROOFS.md
+  allows `native_decide` in a `test` case by case.
 * A `test` or `API` statement without a proof is worth seeing but not worth
   blocking on. Adding the statement is better than not adding it, and someone
   else often supplies the proof shortly after. Those counts go to the workflow
@@ -37,6 +42,9 @@ CODES = {
         "is categorised as `test` but has no sorry-free proof",
     "api_without_proof":
         "is categorised as `API` but has no sorry-free proof",
+    "proof_with_further_axioms":
+        "has a sorry-free proof that rests on an axiom beyond propext, "
+        "Classical.choice and Quot.sound",
 }
 
 REQUIRED_FIELDS = (
@@ -61,6 +69,8 @@ def diagnostic_for(problem):
         return "test_without_proof"
     if category == "API" and not has_proof:
         return "api_without_proof"
+    if has_proof and problem.get("axioms"):
+        return "proof_with_further_axioms"
     return None
 
 
@@ -105,6 +115,11 @@ def classify(problems, source):
                 raise DataError(
                     f"{source}: entry {index} has a `{field}` that is not "
                     f"{kind.__name__}")
+        axioms = problem.get("axioms", [])
+        if not (isinstance(axioms, list)
+                and all(isinstance(a, str) for a in axioms)):
+            raise DataError(f"{source}: entry {index} has an `axioms` that is "
+                            "not a list of strings")
         code = diagnostic_for(problem)
         if code:
             found.add((code, problem["theorem"], problem["module"]))
@@ -154,7 +169,10 @@ def report(found):
         total = sum(1 for d in found if d[0] == code)
         lines.append(f"| `{code}` | {total} |")
     lines.append("")
-    lines.append("The advisory two are not failures. A `test` or `API` "
+    lines.append("Only the first fails. A proof resting on a further "
+                 "axiom (`native` for `native_decide`) is reported for review, "
+                 "as PROOFS.md asks.")
+    lines.append("The advisory ones are not failures. A `test` or `API` "
                  "statement without a proof is still better than no "
                  "statement, and the proof often follows later.")
     return lines

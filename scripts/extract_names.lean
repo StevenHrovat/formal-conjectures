@@ -23,8 +23,9 @@ public import FormalConjecturesUtil.Attributes.Basic
 # Extract Names
 
 This script extracts metadata (theorem names, statements, categories, subjects,
-formal proof links, and whether the source poses the statement as a question) from
-formalized mathematical conjectures in the repository.
+formal proof links, whether a proof is sorry-free through everything it uses, the
+axioms beyond the standard three that a proof rests on, and whether the source poses
+the statement as a question) from formalized mathematical conjectures in the repository.
 
 ### Usage
 
@@ -88,7 +89,7 @@ def getFileLastModified (file : System.FilePath) : IO (Option String) :=
 /-- Valid keys for the `--exclude` flag. -/
 def validExcludeKeys : List String :=
   ["docstring", "statement", "subjects", "formalProofs",
-   "hasSorryFreeProof", "moduleDocstrings", "question",
+   "hasSorryFreeProof", "axioms", "moduleDocstrings", "question",
    "fileFirstAdded", "fileLastModified"]
 
 -- `FormalProofInfo` and its ordering live in `FormalConjecturesUtil.Metadata`,
@@ -104,6 +105,11 @@ structure TheoremInfo where
   docstring : Option String
   formalProofs : List FormalProofInfo
   hasSorryFreeProof : Bool
+  /-- The axioms a sorry-free proof rests on beyond `propext`, `Classical.choice` and
+  `Quot.sound`, through every declaration it uses. The auxiliary axioms that native
+  evaluation (`native_decide`, `decide +native`) adds are reported once, as `native`;
+  any other axiom by its name. `sorryAx` is left out: `hasSorryFreeProof` records it. -/
+  axioms : List String
   subsets : List String
   /-- The kind of question (`"yes_no"` or `"value"`) if the declaration carries the
   `question` attribute. -/
@@ -125,6 +131,8 @@ def TheoremInfo.toFilteredJson (info : TheoremInfo) (exclude : Std.HashSet Strin
         [("formalProofs", Json.arr (info.formalProofs.map FormalProofInfo.toJson).toArray)])
     ++ (if exclude.contains "hasSorryFreeProof" then [] else
         [("hasSorryFreeProof", toJson info.hasSorryFreeProof)])
+    ++ (if exclude.contains "axioms" || info.axioms.isEmpty then [] else
+        [("axioms", toJson info.axioms)])
     ++ (if info.subsets.isEmpty then [] else [("subsets", toJson info.subsets)])
     ++ (match info.question with
         | some kind => if exclude.contains "question" then [] else [("question", toJson kind)]
@@ -274,9 +282,16 @@ unsafe def main (args : List String) : IO Unit := do
                     link := tag.proofLink,
                     conditions := tag.conditions.map Name.toString : FormalProofInfo })
                 |>.toArray.qsort (fun a b => a.sortKey < b.sortKey) |>.toList
-              -- Check whether the proof term is sorry-free
+              -- Check whether the proof is sorry-free all the way down: `sorryAx` among the
+              -- axioms it rests on, through every declaration it uses. A proof whose own term
+              -- has no `sorry` but that calls a lemma proved by `sorry` is not sorry-free.
+              let axioms ← collectAxioms name
               let hasSorryFreeProof :=
-                info.value? (allowOpaque := true) |>.any (!·.hasSorry)
+                (info.value? (allowOpaque := true)).isSome && !axioms.contains ``sorryAx
+              let extraAxioms := (axioms.filter fun a =>
+                  a != ``propext && a != ``Classical.choice && a != ``Quot.sound && a != ``sorryAx).map
+                (fun a => if a.components.contains (.mkSimple "_native") then "native" else a.toString)
+                |>.toList.eraseDups
               -- Warn about suspicious category / sorry combinations
               if let some catTag := categoryFullMap.get? name then
                 match catTag.category, hasSorryFreeProof with
@@ -299,6 +314,7 @@ unsafe def main (args : List String) : IO Unit := do
                 docstring := docstring,
                 formalProofs := formalProofs,
                 hasSorryFreeProof := hasSorryFreeProof,
+                axioms := extraAxioms,
                 subsets := subsets
                 question := (← getQuestionKind? name).map toString
                 fileFirstAdded := fileFirstAdded
